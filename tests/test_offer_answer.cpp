@@ -2886,3 +2886,64 @@ TEST_CASE("createAnswer formats contract differs from createOffer",
     REQUIRE(sdp.find("m=audio 0 UDP/TLS/RTP/SAVPF 0\r\n") != std::string::npos);
   }
 }
+
+TEST_CASE("T-U2d-20 the public rejectedAnswerMedia, called from outside OfferAnswer",
+          "[offer_answer][rejectedAnswerMedia][T-U2d-20]")
+{
+  SECTION("(a) audio with an rtpmap: port 0, INACTIVE, media, proto, formats and mid only")
+  {
+    MediaDescription offered;
+    offered.mediaType = MediaType::AUDIO;
+    offered.port = 49170;
+    offered.protocol = TransportProtocol::RTP_AVP;
+    offered.formats = {"0", "8"};
+    offered.mid = "a";
+    offered.direction = Direction::SENDRECV;
+    offered.rtpMaps.push_back({0, "PCMU", 8000, std::uint8_t(1)});
+
+    const MediaDescription rejected = OfferAnswer::rejectedAnswerMedia(offered);
+
+    MediaDescription expected;
+    expected.mediaType = MediaType::AUDIO;
+    expected.port = 0;
+    expected.protocol = TransportProtocol::RTP_AVP;
+    expected.formats = {"0", "8"};
+    expected.mid = "a";
+    expected.direction = Direction::INACTIVE;
+    CHECK(rejected == expected);
+    CHECK(rejected.rtpMaps.empty());
+  }
+
+  SECTION("(b) an unknown media and proto keep their raw tokens")
+  {
+    MediaDescription offered;
+    offered.mediaType = MediaType::UNKNOWN;
+    offered.rawMediaType = "foo";
+    offered.port = 5000;
+    offered.protocol = TransportProtocol::UNKNOWN;
+    offered.rawProtocol = "X/Y";
+    offered.formats = {"z"};
+
+    const MediaDescription rejected = OfferAnswer::rejectedAnswerMedia(offered);
+
+    CHECK(rejected.rawMediaType == "foo");
+    CHECK(rejected.rawProtocol == "X/Y");
+    CHECK(rejected.formats == std::vector<std::string>{"z"});
+    const std::string section = SdpSerializer::serializeMediaSection(rejected);
+    CHECK(section.find("m=foo 0 X/Y z\r\n") == 0);
+  }
+
+  SECTION("(c) an empty format list stays empty; the serializer writes one placeholder")
+  {
+    MediaDescription offered;
+    offered.mediaType = MediaType::AUDIO;
+    offered.port = 5004;
+    offered.protocol = TransportProtocol::RTP_AVP;
+
+    const MediaDescription rejected = OfferAnswer::rejectedAnswerMedia(offered);
+
+    CHECK(rejected.formats.empty());
+    const std::string section = SdpSerializer::serializeMediaSection(rejected);
+    CHECK(section.find("m=audio 0 RTP/AVP 0\r\n") == 0);
+  }
+}

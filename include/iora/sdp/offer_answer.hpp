@@ -1519,15 +1519,10 @@ struct OfferAnswer
     return session;
   }
 
-private:
-  // A port-0 INACTIVE reject that echoes the offer's <media>/<proto> (incl. the
-  // raw wire token for an UNKNOWN profile — empty for a recognized one), its fmt
-  // list, and mid. The fmt list is copied verbatim: usually >=1 (RFC 4566 §5.14),
-  // but a fmt-less port-0 removal offer legitimately carries zero — the
-  // serializer supplies the mandatory placeholder fmt on output. Shared by
-  // createAnswer (the UNKNOWN fail-safe and the normal decline) and
-  // answerReofferFromOwnOffer: all produce the identical rejected-stream wire
-  // shape (RFC 3264 §6/§8.2).
+  /// The answer media section that rejects one offered media section (RFC 3264 §6): port 0,
+  /// direction inactive, the offer's media and proto (the raw tokens of an unknown one included),
+  /// all its formats (copied as is; the serializer writes a placeholder when there are none) and
+  /// its mid; nothing else.
   static MediaDescription rejectedAnswerMedia(const MediaDescription& offerMedia)
   {
     MediaDescription a;
@@ -1542,6 +1537,7 @@ private:
     return a;
   }
 
+private:
   // RA-SC-17: generic attributes whose answer is not ownOffer's value. At session
   // level: RFC 5939 capability negotiation (tcap, acap, pcfg) and RFC 4567
   // key-mgmt. At media level also BFCP floorctrl (RFC 8856). Names compare
