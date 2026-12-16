@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "iora/sdp/sdp_parser.hpp"
+#include "iora/sdp/sdp_serializer.hpp"
 #include "iora/sdp/session_description.hpp"
 
 namespace iora {
@@ -203,7 +204,7 @@ struct OfferAnswer
         {
           continue;
         }
-        if (line.size() >= 2 && line[0] == 'o' && line[1] == '=')
+        if (isOriginLine(line))
         {
           continue;
         }
@@ -243,6 +244,76 @@ struct OfferAnswer
       return result;
     }
     result.insert(result.begin(), '1');
+    return result;
+  }
+
+  /// Returns the SDP text to send in place of body, so that it continues the
+  /// origin of previousSent, the last SDP sent in the session (RFC 3264 §8;
+  /// RFC 6337 §5.2.5). When body equals previousSent apart from the o= line
+  /// (equalIgnoringOriginLine), the result is previousSent itself, byte for byte.
+  /// Otherwise the result is body with its o= line replaced by previousSent's
+  /// username, sess-id, nettype, addrtype and address and the next sess-version
+  /// (nextSessionVersion), written as SdpSerializer writes an o= line; every other
+  /// byte of body is kept. An o= line is a line that starts with "o=". Returns
+  /// std::nullopt when either text does not have exactly one o= line, when
+  /// previousSent's o= line does not have six fields, or, for a changed body,
+  /// when SdpParser would reject previousSent's o= line.
+  static std::optional<std::string> continueOrigin(std::string_view body,
+                                                   std::string_view previousSent)
+  {
+    auto onlyOriginLine = [](std::string_view text) -> std::optional<std::string_view>
+    {
+      std::optional<std::string_view> found;
+      for (auto line : detail::splitLines(text))
+      {
+        if (!isOriginLine(line))
+        {
+          continue;
+        }
+        if (found)
+        {
+          return std::nullopt;
+        }
+        found = line;
+      }
+      return found;
+    };
+    const auto bodyOrigin = onlyOriginLine(body);
+    const auto previousOrigin = onlyOriginLine(previousSent);
+    if (!bodyOrigin || !previousOrigin)
+    {
+      return std::nullopt;
+    }
+    const std::string_view previousValue = previousOrigin->substr(2);
+    if (!detail::originFields(previousValue))
+    {
+      return std::nullopt;
+    }
+    if (equalIgnoringOriginLine(body, previousSent))
+    {
+      return std::string(previousSent);
+    }
+
+    auto parsed = detail::parseOrigin(previousValue);
+    if (parsed.error != detail::OriginParse::Error::None || !parsed.value)
+    {
+      return std::nullopt;
+    }
+    auto next = nextSessionVersion(parsed.value->sessVersion);
+    if (!next)
+    {
+      return std::nullopt;
+    }
+    Origin origin = *parsed.value;
+    origin.sessVersion = *next;
+
+    const std::string line = detail::serializeOrigin(origin, std::string{});
+    const auto offset = static_cast<std::size_t>(bodyOrigin->data() - body.data());
+    std::string result;
+    result.reserve(body.size() - bodyOrigin->size() + line.size());
+    result.append(body.substr(0, offset));
+    result += line;
+    result.append(body.substr(offset + bodyOrigin->size()));
     return result;
   }
 
@@ -1538,6 +1609,13 @@ struct OfferAnswer
   }
 
 private:
+  // An o= line is a line whose first two bytes are "o=" (no trimming).
+  // equalIgnoringOriginLine and continueOrigin both use this test.
+  static bool isOriginLine(std::string_view line)
+  {
+    return line.size() >= 2 && line[0] == 'o' && line[1] == '=';
+  }
+
   // RA-SC-17: generic attributes whose answer is not ownOffer's value. At session
   // level: RFC 5939 capability negotiation (tcap, acap, pcfg) and RFC 4567
   // key-mgmt. At media level also BFCP floorctrl (RFC 8856). Names compare

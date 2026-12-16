@@ -3,6 +3,7 @@
 /// @file sdp_parser.hpp
 /// @brief SDP text parser — converts raw SDP into a SessionDescription data model.
 
+#include <array>
 #include <charconv>
 #include <cstddef>
 #include <optional>
@@ -331,22 +332,44 @@ inline bool isAllDigits(const std::string& s)
   return true;
 }
 
-inline OriginParse parseOrigin(std::string_view value)
+/// Reads an o= value (the bytes after "o=") as whitespace-separated tokens.
+/// Returns the six tokens when there are exactly six (RFC 8866 §5.2), else
+/// std::nullopt. parseOrigin and OfferAnswer::continueOrigin both count o=
+/// fields with this reader.
+inline std::optional<std::array<std::string, 6>> originFields(std::string_view value)
 {
   std::istringstream iss{std::string(value)};
-  std::string username, sessId, sessVersion, netTypeStr, addrTypeStr, address;
-  if (!(iss >> username >> sessId >> sessVersion >> netTypeStr >> addrTypeStr
-            >> address))
+  std::array<std::string, 6> fields;
+  for (auto& field : fields)
   {
-    return {std::nullopt, OriginParse::Error::MalformedFields, {}};
+    if (!(iss >> field))
+    {
+      return std::nullopt;
+    }
   }
 
   // §5.2 defines exactly six subfields; a surplus token is malformed.
   std::string surplus;
   if (iss >> surplus)
   {
+    return std::nullopt;
+  }
+  return fields;
+}
+
+inline OriginParse parseOrigin(std::string_view value)
+{
+  auto fields = originFields(value);
+  if (!fields)
+  {
     return {std::nullopt, OriginParse::Error::MalformedFields, {}};
   }
+  const std::string& username = (*fields)[0];
+  const std::string& sessId = (*fields)[1];
+  const std::string& sessVersion = (*fields)[2];
+  const std::string& netTypeStr = (*fields)[3];
+  const std::string& addrTypeStr = (*fields)[4];
+  const std::string& address = (*fields)[5];
 
   // §9 ABNF: sess-id and sess-version are 1*DIGIT. Reject a non-numeric value
   // rather than preserve it — §5.2 field 2/3, checked before the type tokens so

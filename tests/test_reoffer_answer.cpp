@@ -1778,3 +1778,304 @@ TEST_CASE("answerReofferFromOwnOffer is total over the corpus and the samples (R
   INFO("pairs run: " << pairs);
   REQUIRE(pairs > 100);
 }
+
+// ---------------------------------------------------------------------------
+// CO-T-1..CO-T-13: continueOrigin (offer_answer_continue_origin.json)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+const std::string CO_ORIGIN = "o=- 4242 7 IN IP4 192.0.2.10";
+const std::string CO_BODY_ORIGIN = "o=- 1 1 IN IP4 0.0.0.0";
+const std::string CO_ORIGIN_NEXT = "o=- 4242 8 IN IP4 192.0.2.10";
+const std::vector<std::string> CO_UNPARSEABLE_ORIGINS{"o=- 42x 7 IN IP4 192.0.2.10",
+                                                      "o=- 4242 7 TN RFC2543 x",
+                                                      "o=- 4242 7 IN IP5 192.0.2.10"};
+
+std::vector<std::string> coLines()
+{
+  return {"v=0", CO_ORIGIN, "s=-", "c=IN IP4 192.0.2.10", "t=0 0", "m=audio 40000 RTP/AVP 0 8",
+          "a=sendrecv"};
+}
+
+std::string coJoin(const std::vector<std::string>& lines, const std::string& ending = "\r\n")
+{
+  std::string text;
+  for (const auto& line : lines)
+  {
+    text += line;
+    text += ending;
+  }
+  return text;
+}
+
+const std::string CO_P = coJoin(coLines());
+
+std::string coWithOrigin(const std::string& origin)
+{
+  return replaceAll(CO_P, CO_ORIGIN, origin);
+}
+
+std::string coChanged(const std::string& origin = CO_BODY_ORIGIN)
+{
+  auto lines = coLines();
+  lines[1] = origin;
+  lines[6] = "a=sendonly";
+  return coJoin(lines);
+}
+
+std::string coWithoutOrigin(const std::string& text, const std::string& origin)
+{
+  return replaceAll(text, origin + "\r\n", "");
+}
+
+} // namespace
+
+TEST_CASE("continueOrigin returns previousSent when the body is unchanged",
+          "[reoffer_answer][continue_origin]")
+{
+  SECTION("CO-T-1 (a) body equals previousSent")
+  {
+    REQUIRE(OfferAnswer::continueOrigin(CO_P, CO_P) == std::optional<std::string>(CO_P));
+  }
+  SECTION("CO-T-1 (b) only the body's o= line differs")
+  {
+    auto body = coWithOrigin("o=- 99 1 IN IP4 0.0.0.0");
+    REQUIRE(OfferAnswer::continueOrigin(body, CO_P) == std::optional<std::string>(CO_P));
+  }
+  SECTION("CO-T-2 equal by line content with LF endings and a blank line")
+  {
+    auto lines = coLines();
+    lines.insert(lines.begin() + 3, "");
+    auto body = coJoin(lines, "\n");
+    auto result = OfferAnswer::continueOrigin(body, CO_P);
+    REQUIRE(result == std::optional<std::string>(CO_P));
+    REQUIRE(result != std::optional<std::string>(body));
+  }
+}
+
+TEST_CASE("continueOrigin input checks run before the equal case",
+          "[reoffer_answer][continue_origin]")
+{
+  const std::string twoOrigins
+      = replaceAll(CO_P, CO_ORIGIN + "\r\n", CO_ORIGIN + "\r\n" + CO_BODY_ORIGIN + "\r\n");
+  SECTION("CO-T-9 (a) empty body")
+  {
+    REQUIRE_FALSE(OfferAnswer::continueOrigin("", CO_P).has_value());
+  }
+  SECTION("CO-T-9 (b) empty previousSent")
+  {
+    REQUIRE_FALSE(OfferAnswer::continueOrigin(CO_P, "").has_value());
+  }
+  SECTION("CO-T-9 (c) changed body without an o= line")
+  {
+    auto body = coWithoutOrigin(coChanged(), CO_BODY_ORIGIN);
+    REQUIRE_FALSE(OfferAnswer::continueOrigin(body, CO_P).has_value());
+  }
+  SECTION("CO-T-9 (d) previousSent without an o= line")
+  {
+    auto previous = coWithoutOrigin(CO_P, CO_ORIGIN);
+    REQUIRE_FALSE(OfferAnswer::continueOrigin(CO_P, previous).has_value());
+  }
+  SECTION("CO-T-9 (e) body with two o= lines")
+  {
+    REQUIRE(OfferAnswer::equalIgnoringOriginLine(twoOrigins, CO_P));
+    REQUIRE_FALSE(OfferAnswer::continueOrigin(twoOrigins, CO_P).has_value());
+  }
+  SECTION("CO-T-9 (f) previousSent with two o= lines")
+  {
+    REQUIRE(OfferAnswer::equalIgnoringOriginLine(CO_P, twoOrigins));
+    REQUIRE_FALSE(OfferAnswer::continueOrigin(CO_P, twoOrigins).has_value());
+  }
+  SECTION("CO-T-9 (g) body without an o= line, otherwise equal")
+  {
+    auto body = coWithoutOrigin(CO_P, CO_ORIGIN);
+    REQUIRE(OfferAnswer::equalIgnoringOriginLine(body, CO_P));
+    REQUIRE_FALSE(OfferAnswer::continueOrigin(body, CO_P).has_value());
+  }
+  SECTION("CO-T-9 (h) previousSent o= with five fields")
+  {
+    auto previous = coWithOrigin("o=- 4242 7 IN IP4");
+    REQUIRE_FALSE(OfferAnswer::continueOrigin(previous, previous).has_value());
+  }
+  SECTION("CO-T-9 (i) previousSent o= with seven fields")
+  {
+    auto previous = coWithOrigin(CO_ORIGIN + " extra");
+    REQUIRE_FALSE(OfferAnswer::continueOrigin(previous, previous).has_value());
+  }
+  SECTION("CO-T-9 (j) indented o= line in a changed body")
+  {
+    auto body = coChanged(" " + CO_BODY_ORIGIN);
+    REQUIRE(SdpParser::parse(body).hasValue());
+    REQUIRE_FALSE(OfferAnswer::continueOrigin(body, CO_P).has_value());
+  }
+}
+
+TEST_CASE("continueOrigin equal case reads no version and applies no parser rule",
+          "[reoffer_answer][continue_origin]")
+{
+  SECTION("CO-T-10 (b) non-digit version, unchanged body")
+  {
+    auto previous = coWithOrigin("o=- 4242 7a IN IP4 192.0.2.10");
+    auto body = coWithOrigin(CO_BODY_ORIGIN);
+    REQUIRE(OfferAnswer::continueOrigin(body, previous) == std::optional<std::string>(previous));
+  }
+  for (const auto& origin : CO_UNPARSEABLE_ORIGINS)
+  {
+    SECTION("CO-T-11 (b) " + origin)
+    {
+      auto previous = coWithOrigin(origin);
+      auto body = coWithOrigin(CO_BODY_ORIGIN);
+      REQUIRE(OfferAnswer::continueOrigin(body, previous)
+              == std::optional<std::string>(previous));
+    }
+  }
+}
+
+TEST_CASE("continueOrigin rewrites the o= line of a changed body",
+          "[reoffer_answer][continue_origin]")
+{
+  SECTION("CO-T-3 changed body gets previousSent's origin with version plus one")
+  {
+    auto body = coChanged();
+    auto result = OfferAnswer::continueOrigin(body, CO_P);
+    REQUIRE(result
+            == std::optional<std::string>(
+                replaceAll(body, CO_BODY_ORIGIN, CO_ORIGIN_NEXT)));
+    auto parsed = mustParse(*result);
+    REQUIRE(parsed.origin.has_value());
+    REQUIRE(parsed.origin->username == "-");
+    REQUIRE(parsed.origin->sessId == "4242");
+    REQUIRE(parsed.origin->sessVersion == "8");
+    REQUIRE(parsed.origin->netType == NetworkType::IN);
+    REQUIRE(parsed.origin->addrType == AddressType::IP4);
+    REQUIRE(parsed.origin->address == "192.0.2.10");
+  }
+  SECTION("CO-T-4 attribute order counts as a change")
+  {
+    auto lines = coLines();
+    lines.push_back("a=ptime:20");
+    auto previous = coJoin(lines);
+    std::swap(lines[6], lines[7]);
+    auto body = coJoin(lines);
+    REQUIRE(OfferAnswer::continueOrigin(body, previous)
+            == std::optional<std::string>(
+                replaceAll(body, CO_ORIGIN, CO_ORIGIN_NEXT)));
+  }
+  SECTION("CO-T-5 version carry and leading zeros")
+  {
+    const std::vector<std::pair<std::string, std::string>> versions{
+        {"9", "10"}, {"0099", "0100"}, {"9223372036854775806", "9223372036854775807"}};
+    for (const auto& version : versions)
+    {
+      auto previous = coWithOrigin("o=- 4242 " + version.first + " IN IP4 192.0.2.10");
+      auto body = coChanged();
+      INFO(version.first);
+      REQUIRE(OfferAnswer::continueOrigin(body, previous)
+              == std::optional<std::string>(replaceAll(
+                  body, CO_BODY_ORIGIN, "o=- 4242 " + version.second + " IN IP4 192.0.2.10")));
+    }
+  }
+  SECTION("CO-T-6 every origin field comes from previousSent")
+  {
+    auto previous = coWithOrigin("o=alice 2890844526 7 IN IP6 2001:db8::1");
+    auto body = coChanged("o=bob 1 1 IN IP4 198.51.100.1");
+    REQUIRE(OfferAnswer::continueOrigin(body, previous)
+            == std::optional<std::string>(replaceAll(body, "o=bob 1 1 IN IP4 198.51.100.1",
+                                                     "o=alice 2890844526 8 IN IP6 2001:db8::1")));
+  }
+  SECTION("CO-T-7 (a) whitespace runs are written as single spaces")
+  {
+    auto previous = coWithOrigin("o=-  4242   7 IN\tIP4 192.0.2.10");
+    auto body = coChanged();
+    REQUIRE(OfferAnswer::continueOrigin(body, previous)
+            == std::optional<std::string>(
+                replaceAll(body, CO_BODY_ORIGIN, CO_ORIGIN_NEXT)));
+  }
+  SECTION("CO-T-7 (b) nettype and addrtype in the serializer's spelling")
+  {
+    auto previous = coWithOrigin("o=- 4242 7 in ip4 192.0.2.10");
+    auto body = coChanged();
+    REQUIRE(OfferAnswer::continueOrigin(body, previous)
+            == std::optional<std::string>(
+                replaceAll(body, CO_BODY_ORIGIN, CO_ORIGIN_NEXT)));
+  }
+  SECTION("CO-T-8 only the o= line changes, in place")
+  {
+    auto lines = coLines();
+    lines[1] = "s=-";
+    lines[2] = CO_BODY_ORIGIN;
+    lines[6] = "a=sendonly";
+    auto body = coJoin(lines, "\n") + "\n";
+    auto expected = replaceAll(body, CO_BODY_ORIGIN, CO_ORIGIN_NEXT);
+    REQUIRE(expected.find("s=-\n" + CO_ORIGIN_NEXT + "\nc=") != std::string::npos);
+    REQUIRE(OfferAnswer::continueOrigin(body, CO_P) == std::optional<std::string>(expected));
+  }
+}
+
+TEST_CASE("continueOrigin rewrite case needs an origin the parser accepts",
+          "[reoffer_answer][continue_origin]")
+{
+  SECTION("CO-T-10 (a) non-digit version, changed body")
+  {
+    auto previous = coWithOrigin("o=- 4242 7a IN IP4 192.0.2.10");
+    REQUIRE_FALSE(OfferAnswer::continueOrigin(coChanged(), previous).has_value());
+  }
+  for (const auto& origin : CO_UNPARSEABLE_ORIGINS)
+  {
+    SECTION("CO-T-11 (a) " + origin)
+    {
+      REQUIRE_FALSE(OfferAnswer::continueOrigin(coChanged(), coWithOrigin(origin)).has_value());
+    }
+  }
+}
+
+TEST_CASE("continueOrigin after a rejected offer continues from it",
+          "[reoffer_answer][continue_origin]")
+{
+  const std::string l = CO_P;
+  const std::string s = coChanged(CO_ORIGIN_NEXT);
+  SECTION("CO-T-13 (a) back to the SDP in force gets version 9")
+  {
+    REQUIRE(OfferAnswer::continueOrigin(l, s)
+            == std::optional<std::string>(
+                replaceAll(l, CO_ORIGIN, "o=- 4242 9 IN IP4 192.0.2.10")));
+  }
+  SECTION("CO-T-13 (b) the rejected offer resent keeps version 8")
+  {
+    auto body = replaceAll(s, CO_ORIGIN_NEXT, CO_ORIGIN);
+    REQUIRE(OfferAnswer::continueOrigin(body, s) == std::optional<std::string>(s));
+  }
+  SECTION("CO-T-13 (c) another change gets version 9")
+  {
+    auto body = replaceAll(l, "a=sendrecv", "a=inactive");
+    REQUIRE(OfferAnswer::continueOrigin(body, s)
+            == std::optional<std::string>(
+                replaceAll(body, CO_ORIGIN, "o=- 4242 9 IN IP4 192.0.2.10")));
+  }
+}
+
+TEST_CASE("continueOrigin keeps the slice-1 narrowed answer byte for byte",
+          "[reoffer_answer][continue_origin]")
+{
+  for (const std::string ownOrigin :
+       {"o=- 4242 7 IN IP4 192.0.2.10", "o=- 4242 7 in ip4 192.0.2.10"})
+  {
+    SECTION("CO-T-12 " + ownOrigin)
+    {
+      const std::string own = "v=0\r\n" + ownOrigin
+          + "\r\ns=-\r\nc=IN IP4 192.0.2.10\r\nt=0 0\r\nm=audio 40000 RTP/AVP 0 8\r\n"
+            "a=rtpmap:0 PCMU/8000\r\na=rtpmap:8 PCMA/8000\r\na=sendrecv\r\n";
+      const std::string reoffer
+          = "v=0\r\no=peer 2 3 IN IP4 198.51.100.7\r\ns=-\r\nc=IN IP4 198.51.100.7\r\n"
+            "t=0 0\r\nm=audio 50000 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n";
+      auto narrowed = OfferAnswer::answerReofferFromOwnOffer(mustParse(reoffer), mustParse(own));
+      REQUIRE(narrowed.has_value());
+      REQUIRE(narrowed->differsFromOwnOffer);
+      const std::string answer = SdpSerializer::serialize(narrowed->answer);
+      REQUIRE(answer.find(CO_ORIGIN_NEXT + "\r\n") != std::string::npos);
+      REQUIRE(OfferAnswer::continueOrigin(answer, own) == std::optional<std::string>(answer));
+      REQUIRE(OfferAnswer::continueOrigin(own, own) == std::optional<std::string>(own));
+    }
+  }
+}
